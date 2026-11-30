@@ -199,109 +199,6 @@ restore_akmodsbuild() {
     && mv -f /usr/sbin/akmodsbuild.backup /usr/sbin/akmodsbuild
 }
 
-sign_kernel() {
-  _vmlinuz="/usr/lib/modules/${KERNEL_VERSION}/vmlinuz"
-  [[ -f "$_vmlinuz" ]] || { err "vmlinuz not found at $_vmlinuz"; return 1; }
-  _tmp=$(mktemp)
-  # systemd-sbsign, not sbsign (2026-10-03). sbsign stamps the signature
-  # with the wall clock (PKCS#7 signingTime) and has no way to fix it, so
-  # vmlinuz changed on every build and every update re-downloaded the
-  # whole kernel layer (219 MiB, with kernel-devel) for one attribute:
-  # measured on candidate.20261003 vs pr-439, the only differing file in
-  # that layer, with all 34665 others identical. systemd-sbsign (shipped
-  # in the base's systemd) takes SOURCE_DATE_EPOCH for that attribute;
-  # pinned to the kernel package's build time, the same kernel and key
-  # give the same bytes. Checked against sbsign on this vmlinuz: same
-  # signed attributes, same Authenticode digest, identical image bytes
-  # outside the certificate table, and sbverify accepts both.
-  _sign_epoch=$(rpm -qf --qf '%{BUILDTIME}\n' "$_vmlinuz" | head -n1)
-  [[ "$_sign_epoch" =~ ^[0-9]+$ ]] || { err "no build time for the package owning $_vmlinuz"; return 1; }
-  SOURCE_DATE_EPOCH="$_sign_epoch" /usr/lib/systemd/systemd-sbsign sign \
-    --private-key "$SIGNING_KEY" --certificate "$SIGNING_CERT" \
-    --output "$_tmp" "$_vmlinuz"
-  sbverify --cert "$SIGNING_CERT" "$_tmp" \
-    || { rm -f "$_tmp"; err "sbverify failed on signed kernel"; return 1; }
-  cp "$_tmp" "$_vmlinuz"
-  chmod 0644 "$_vmlinuz"
-  rm -f "$_tmp"
-  # Stamp for the end-of-script integrity check (back-ported from the
-  # Origami reference script): if any later step — akmods, dracut,
-  # cleanup — rewrites vmlinuz after signing, the build must fail
-  # rather than ship an unsigned kernel that Secure Boot rejects.
-  sha256sum "$_vmlinuz" > /tmp/vmlinuz.sha
-}
-
-sign_kernel_modules() {
-  _module_root="/usr/lib/modules/${KERNEL_VERSION}"
-  _sign_file="${_module_root}/build/scripts/sign-file"
-  [[ -x "$_sign_file" ]] || { err "sign-file missing: $_sign_file"; return 1; }
-  find "$_module_root" -type f \( \
-      -name "*.ko" -o -name "*.ko.xz" -o -name "*.ko.zst" -o -name "*.ko.gz" \
-    \) | while IFS= read -r _mod; do
-    case "$_mod" in
-      *.ko)
-        "$_sign_file" sha256 "$SIGNING_KEY" "$SIGNING_CERT" "$_mod" ;;
-      *.ko.xz)
-        _raw="${_mod%.xz}"
-        xz -d -q "$_mod"
-        "$_sign_file" sha256 "$SIGNING_KEY" "$SIGNING_CERT" "$_raw"
-        xz -z -q "$_raw" ;;
-      *.ko.zst)
-        _raw="${_mod%.zst}"
-        zstd -d -q --rm "$_mod"
-        "$_sign_file" sha256 "$SIGNING_KEY" "$SIGNING_CERT" "$_raw"
-        zstd -q "$_raw" ;;
-      *.ko.gz)
-        _raw="${_mod%.gz}"
-        gunzip -q "$_mod"
-        "$_sign_file" sha256 "$SIGNING_KEY" "$SIGNING_CERT" "$_raw"
-        gzip -q "$_raw" ;;
-    esac
-  done
-}
-
-create_mok_enroll_unit() {
-  _mok_cert="/usr/share/cert/MOK.der"
-  _unit_file="/usr/lib/systemd/system/mok-enroll.service"
-  mkdir -p "$(dirname "$_mok_cert")"
-  openssl x509 -in "$SIGNING_CERT" -outform DER -out "$_mok_cert"
-  chmod 0644 "$_mok_cert"
-  mkdir -p "$(dirname "$_unit_file")"
-  # The logic lives in /usr/libexec/margine/mok-enroll (system_files,
-  # copied into the rootfs later by 10-os-identity, so read here from
-  # /ctx), with the password as a constant there too: fail the build if
-  # the two ever disagree, or users would be told a password MokManager
-  # rejects.
-  _helper=/usr/libexec/margine/mok-enroll
-  _helper_src="/ctx/system_files${_helper}"
-  [[ -x "$_helper_src" ]] || { err "missing $_helper_src"; return 1; }
-  grep -qx "PASSWORD=\"${MOK_PASSWORD}\"" "$_helper_src" \
-    || { err "MOK_PASSWORD and the password in $_helper_src differ"; return 1; }
-  cat > "$_unit_file" <<EOF
-[Unit]
-Description=Make sure the Margine MOK is enrolled (Secure Boot needs it)
-ConditionPathExists=${_mok_cert}
-ConditionPathExists=/sys/firmware/efi
-# Every boot, with Secure Boot on or off: the key must already be in shim
-# BEFORE Secure Boot is turned on, or the Margine kernel stops booting.
-# The old one-shot marker (/var/.mok-enrolled) is deliberately ignored:
-# it was stamped even when nothing had been enrolled (2026-10-04).
-# Before the display manager, so the login-time notice sees the request.
-Before=display-manager.service
-
-[Service]
-Type=oneshot
-ExecStart=${_helper}
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  chmod 0644 "$_unit_file"
-  systemctl -f enable mok-enroll.service
-  log "MOK enroll unit installed and enabled"
-}
-
 # ---------------------------------------------------------------------------
 # Main flow
 # ---------------------------------------------------------------------------
@@ -553,7 +450,6 @@ fi
 # COPR just for the install, then disable + scrub the repo file so user
 # systems don't pull random updates from it outside our pipeline.
 log "Enabling kernel-cachyos-addons COPR for scx-scheds"
-copr_enable_direct bieszczaders/kernel-cachyos-addons "$COPR_ADDONS_FPR" || exit 1
 # Same COPR host as the kernel (copr.fedorainfracloud.org), same 5xx /
 # Curl-timeout brownouts — same shared retry helper.
 retry 5 30 bash -c 'dnf -y clean metadata >/dev/null 2>&1 || true; exec dnf -y install --refresh scx-scheds' \
@@ -831,15 +727,5 @@ for kver_dir in /usr/lib/modules/*/; do
   regenerate_initramfs "$kver" || { err "dracut failed for $kver"; exit 1; }
   log "Wrote ${kver_dir}initramfs.img ($(du -h "${kver_dir}initramfs.img" | cut -f1))"
 done
-
-# Final integrity check (Origami pattern): vmlinuz must still be the
-# exact bytes sign_kernel produced — a post-signing rewrite would ship
-# a kernel Secure Boot rejects with the cryptic "bad shim signature".
-
-# @Fantazzj removal
-# sha256sum -c /tmp/vmlinuz.sha >/dev/null \
-#   || { err "vmlinuz was modified AFTER signing — refusing to ship"; exit 1; }
-# rm -f /tmp/vmlinuz.sha
-# log "vmlinuz signature integrity verified end-of-build"
 
 log "custom-kernel install complete: $KERNEL_VERSION"
