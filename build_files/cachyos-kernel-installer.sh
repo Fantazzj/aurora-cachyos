@@ -74,7 +74,6 @@ dnf -y install \
     kernel-cachyos \
     kernel-cachyos-core \
     kernel-cachyos-modules \
-    kernel-cachyos-devel-matched
 
 restore_kernel_install_hooks
 

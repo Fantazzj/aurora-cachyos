@@ -354,3 +354,12 @@ These are images derived from this template (or similar enough to this template)
 - [Homer](https://github.com/bketelsen/homer/)
 - [Amy OS](https://github.com/astrovm/amyos)
 - [VeneOS](https://github.com/Venefilyn/veneos)
+
+## Install via cli on external disk
+```bash
+sudo podman run --rm --privileged --pid=host --ipc=host \
+        -v /var/lib/containers:/var/lib/containers \
+        -v /dev:/dev \
+        --security-opt label=type:unconfined_t \
+        localhost/aurora-cachyos bootc install to-disk /dev/sda --filesystem ext4
+```
