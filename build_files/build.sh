@@ -21,7 +21,6 @@ dnf -y autoremove
 dnf -y clean all
 
 #### Enable System Unit Files
-systemctl disable power-profiles-daemon
 systemctl enable \
     podman.socket \
     tuned tuned-ppd
