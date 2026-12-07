@@ -13,12 +13,15 @@ dnf -y remove \
 
 ### Install packages
 dnf -y install \
-    distrobox
+    distrobox \
+    tuned tuned-ppd
 
 ### Cleanuup
 dnf -y autoremove
 dnf -y clean all
 
 #### Enable System Unit Files
-
-systemctl enable podman.socket
+systemctl disable power-profiles-daemon
+systemctl enable \
+    podman.socket \
+    tuned tuned-ppd
