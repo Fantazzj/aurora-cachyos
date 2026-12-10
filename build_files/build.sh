@@ -10,11 +10,13 @@ dnf -y remove \
     firefox \
     krfb \
     kde-connect \
+    kwrite
 
 ### Install packages
 dnf -y install \
     distrobox \
-    tuned tuned-ppd
+    tuned tuned-ppd \
+    kcalc kate
 
 ### Cleanuup
 dnf -y autoremove
