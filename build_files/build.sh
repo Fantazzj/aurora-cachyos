@@ -16,7 +16,8 @@ dnf -y remove \
 dnf -y install \
     distrobox \
     tuned tuned-ppd \
-    kcalc kate
+    kcalc kate\
+    ckb-next
 
 ### Cleanuup
 dnf -y autoremove
